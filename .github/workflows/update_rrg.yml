@@ -2,9 +2,8 @@ name: Update Nifty RRG Data
 
 on:
   schedule:
-    # 10:30 UTC = 4:00 PM IST (Monday to Friday)
     - cron: '30 10 * * 1-5'
-  workflow_dispatch: # Allows manual trigger from the GitHub Actions tab
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -24,7 +23,10 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Run RRG data generator
+      - name: Run RRG data generator & alerts
+        env:
+          WHATSAPP_PHONE: ${{ secrets.WHATSAPP_PHONE }}
+          WHATSAPP_API_KEY: ${{ secrets.WHATSAPP_API_KEY }}
         run: python fetch_rrg.py
 
       - name: Commit and push updated data.json
