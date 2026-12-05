@@ -157,6 +157,7 @@
     <h1>Nifty RRG Pro</h1>
     <button class="tab-btn active" data-view="sectors">Sectors</button>
     <button class="tab-btn" data-view="watchlist">Watchlist</button>
+    <button class="tab-btn" data-view="smallcaps">Smallcaps</button>
     <select id="drillSectorSel" style="display:none;"></select>
 
     <select id="benchmarkSel">
@@ -287,6 +288,7 @@
       if (!bundle) return {};
       if (activeView === "sectors") return bundle.sectors || {};
       if (activeView === "watchlist") return bundle.watchlist || {};
+      if (activeView === "smallcaps") return bundle.smallcaps || {};
       if (activeView === "drilldown") return bundle.constituents?.[drillSector] || {};
       return {};
     }
