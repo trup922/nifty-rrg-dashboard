@@ -4,6 +4,43 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Nifty RRG Terminal Pro</title>
+  /* Mobile Responsive Layout */
+    @media (max-width: 850px) {
+      body {
+        height: auto;
+        min-height: 100vh;
+        overflow-y: auto;
+      }
+      header {
+        gap: 6px;
+        padding: 8px 10px;
+      }
+      .meta {
+        margin-left: 0;
+        width: 100%;
+      }
+      .main {
+        flex-direction: column-reverse;
+        flex: none;
+      }
+      .chart-area {
+        width: 100%;
+        padding: 8px;
+      }
+      .canvas-wrap {
+        height: 55vh;
+        min-height: 340px;
+        flex: none;
+      }
+      aside {
+        width: 100%;
+        border-right: none;
+        border-top: 1px solid var(--border);
+      }
+      .table-wrap {
+        overflow-x: auto;
+      }
+    }
   <style>
     :root {
       --bg: #0b0e14; --panel: #111620; --border: #1f2937;
@@ -609,6 +646,89 @@
     tlCanvas.addEventListener("mousedown", e => { scrubbing = true; scrub(e); });
     window.addEventListener("mousemove", e => { if (scrubbing) scrub(e); });
     window.addEventListener("mouseup", () => { scrubbing = false; });
+    // --- Mobile Touch Support ---
+    // 1. Timeline touch scrubbing
+    function scrubTouch(e) {
+      if (!e.touches.length) return;
+      e.preventDefault();
+      const rect = tlCanvas.getBoundingClientRect();
+      const frac = Math.min(1, Math.max(0, (e.touches[0].clientX - rect.left) / rect.width));
+      currentIdx = Math.round(frac * (dates.length - 1));
+      renderAll();
+    }
+    tlCanvas.addEventListener("touchstart", scrubTouch, { passive: false });
+    tlCanvas.addEventListener("touchmove", scrubTouch, { passive: false });
+
+    // 2. RRG single-finger pan, two-finger pinch zoom & tap tooltip
+    let touchPanning = false, lastTouchX = 0, lastTouchY = 0, lastPinchDist = 0, touchMoved = false;
+
+    function getPinchDist(touches) {
+      return Math.hypot(
+        touches[0].clientX - touches[1].clientX,
+        touches[0].clientY - touches[1].clientY
+      );
+    }
+
+    rrgCanvas.addEventListener("touchstart", e => {
+      e.preventDefault();
+      touchMoved = false;
+      if (e.touches.length === 1) {
+        touchPanning = true;
+        lastTouchX = e.touches[0].clientX;
+        lastTouchY = e.touches[0].clientY;
+      } else if (e.touches.length === 2) {
+        touchPanning = false;
+        lastPinchDist = getPinchDist(e.touches);
+      }
+    }, { passive: false });
+
+    rrgCanvas.addEventListener("touchmove", e => {
+      e.preventDefault();
+      touchMoved = true;
+      if (e.touches.length === 1 && touchPanning) {
+        panX += e.touches[0].clientX - lastTouchX;
+        panY += e.touches[0].clientY - lastTouchY;
+        lastTouchX = e.touches[0].clientX;
+        lastTouchY = e.touches[0].clientY;
+        renderAll();
+      } else if (e.touches.length === 2) {
+        const dist = getPinchDist(e.touches);
+        if (lastPinchDist > 0) {
+          zoom = Math.min(5, Math.max(0.5, zoom * (dist / lastPinchDist)));
+          renderAll();
+        }
+        lastPinchDist = dist;
+      }
+    }, { passive: false });
+
+    rrgCanvas.addEventListener("touchend", e => {
+      // Tap on a dot/arrowhead to show tooltip on mobile
+      if (!touchMoved && e.changedTouches.length === 1) {
+        const rect = rrgCanvas.getBoundingClientRect();
+        const tx = e.changedTouches[0].clientX - rect.left;
+        const ty = e.changedTouches[0].clientY - rect.top;
+        const hit = renderedHeads.find(h => Math.hypot(h.x - tx, h.y - ty) < 18);
+        if (hit) {
+          hoveredItem = hit.name;
+          tooltip.style.display = "block";
+          tooltip.style.left = Math.min(rect.width - 170, Math.max(8, hit.x + 10)) + "px";
+          tooltip.style.top = Math.max(10, hit.y - 50) + "px";
+          tooltip.innerHTML = `<strong style="color:${hit.color}">${hit.name}</strong><br>
+            Trend: ${hit.point.x.toFixed(2)} | Mom: ${hit.point.y.toFixed(2)}<br>
+            Speed: ${(hit.point.speed || 0).toFixed(2)}<br>
+            <span style="color:#9ca3af">${hit.point.date}</span>`;
+          renderAll();
+        } else {
+          hoveredItem = null;
+          tooltip.style.display = "none";
+          renderAll();
+        }
+      }
+      if (e.touches.length === 0) {
+        touchPanning = false;
+        lastPinchDist = 0;
+      }
+    });
 
     // Tooltip
     rrgCanvas.addEventListener("mousemove", e => {
