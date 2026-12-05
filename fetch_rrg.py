@@ -1,197 +1,236 @@
 import json
-import os
-import urllib.parse
-from datetime import datetime
+import math
+from datetime import datetime, timezone
 import numpy as np
 import pandas as pd
-import requests
 import yfinance as yf
 
+# Benchmarks
 BENCHMARKS = {
     "NIFTY50": "^NSEI",
     "NIFTY500": "^CRSLDX",
 }
 
+# NSE Sector Indices (Yahoo Ticker -> TradingView Symbol)
 SECTORS = {
-    "Nifty Bank": {"yf": "^NSEBANK", "tv": "NSE:BANKNIFTY"},
-    "Nifty IT": {"yf": "^CNXIT", "tv": "NSE:CNXIT"},
-    "Nifty Auto": {"yf": "^CNXAUTO", "tv": "NSE:CNXAUTO"},
-    "Nifty Pharma": {"yf": "^CNXPHARMA", "tv": "NSE:CNXPHARMA"},
-    "Nifty FMCG": {"yf": "^CNXFMCG", "tv": "NSE:CNXFMCG"},
-    "Nifty Metal": {"yf": "^CNXMETAL", "tv": "NSE:CNXMETAL"},
-    "Nifty Realty": {"yf": "^CNXREALTY", "tv": "NSE:CNXREALTY"},
-    "Nifty Energy": {"yf": "^CNXENERGY", "tv": "NSE:CNXENERGY"},
-    "Nifty Infra": {"yf": "^CNXINFRA", "tv": "NSE:CNXINFRA"},
-    "Nifty PSU Bank": {"yf": "^CNXPSUBANK", "tv": "NSE:CNXPSUBANK"},
-    "Nifty Fin Service": {"yf": "NIFTY_FIN_SERVICE.NS", "tv": "NSE:CNXFINANCE"},
+    "Nifty Bank": ("^NSEBANK", "NSE:BANKNIFTY"),
+    "Nifty IT": ("^CNXIT", "NSE:CNXIT"),
+    "Nifty Auto": ("^CNXAUTO", "NSE:CNXAUTO"),
+    "Nifty Pharma": ("^CNXPHARMA", "NSE:CNXPHARMA"),
+    "Nifty FMCG": ("^CNXFMCG", "NSE:CNXFMCG"),
+    "Nifty Metal": ("^CNXMETAL", "NSE:CNXMETAL"),
+    "Nifty Realty": ("^CNXREALTY", "NSE:CNXREALTY"),
+    "Nifty Energy": ("^CNXENERGY", "NSE:CNXENERGY"),
+    "Nifty Infra": ("^CNXINFRA", "NSE:CNXINFRA"),
+    "Nifty PSU Bank": ("^CNXPSUBANK", "NSE:CNXPSUBANK"),
+    "Nifty Fin Service": ("^CNXFIN", "NSE:CNXFINANCE"),
 }
 
-# Top constituent stocks for Sector-to-Stock Drill-Down
-SECTOR_CONSTITUENTS = {
-    "Nifty Bank": ["HDFCBANK", "ICICIBANK", "SBIN", "KOTAKBANK", "AXISBANK", "INDUSINDBK"],
-    "Nifty IT": ["TCS", "INFY", "HCLTECH", "WIPRO", "TECHM", "LTIM"],
-    "Nifty Auto": ["M&M", "MARUTI", "TATAMOTORS", "BAJAJ-AUTO", "EICHERMOT", "HEROMOTOCO"],
-    "Nifty Pharma": ["SUNPHARMA", "CIPLA", "DRREDDY", "DIVISLAB", "LUPIN", "AUROPHARMA"],
-    "Nifty FMCG": ["ITC", "HINDUNILVR", "NESTLEIND", "BRITANNIA", "TATACONSUM", "GODREJCP"],
-    "Nifty Metal": ["TATASTEEL", "HINDALCO", "JSWSTEEL", "VEDL", "JINDALSTEL", "NMDC"],
-    "Nifty Realty": ["DLF", "MACROTECH", "GODREJPROP", "OBEROIRLTY", "PHOENIXLTD"],
-    "Nifty Energy": ["RELIANCE", "NTPC", "ONGC", "POWERGRID", "BPCL", "TATAPOWER"],
-    "Nifty Infra": ["LT", "BHARTIARTL", "ULTRACEMCO", "GRASIM", "ADANIPORTS", "SIEMENS"],
-    "Nifty PSU Bank": ["SBIN", "BANKBARODA", "PNB", "CANBK", "UNIONBANK", "INDIANB"],
-    "Nifty Fin Service": ["HDFCBANK", "ICICIBANK", "BAJFINANCE", "BAJAJFINSV", "JIOFIN", "PFC"],
-}
-
-# Custom Watchlist (edit this list anytime)
+# Core Watchlist (Nifty Heavyweights)
 WATCHLIST = [
-    "RELIANCE", "HDFCBANK", "TCS", "INFY", "ICICIBANK", "SBIN",
-    "LT", "TATAMOTORS", "SUNPHARMA", "BAJFINANCE", "ITC", "M&M"
+    "RELIANCE", "HDFCBANK", "ICICIBANK", "INFY", "TCS", "ITC",
+    "LT", "SBIN", "BHARTIARTL", "BAJFINANCE", "M&M", "SUNPHARMA",
+    "KOTAKBANK", "AXISBANK", "TATAMOTORS", "NTPC", "HCLTECH", "MARUTI"
 ]
 
-def get_quadrant(x: float, y: float) -> str:
-    if x >= 100 and y >= 100:
-        return "Accelerating"
-    if x >= 100 and y < 100:
-        return "Decelerating"
-    if x < 100 and y < 100:
-        return "Underperforming"
-    return "Recovering"
+# Dedicated Smallcap Leaders (Liquid Nifty Smallcap 100 stocks)
+SMALLCAPS = [
+    "IDBI", "RBLBANK", "WELCORP", "SONACOMS", "GLAND", "NAVINFLUOR",
+    "AEGISLOG", "POONAWALLA", "ANANDRATHI", "WOCKPHARMA", "ANGELONE", "DELHIVERY",
+    "NUVAMA", "LALPATHLAB", "PPLPHARMA", "STLTECH", "KARURVYSYA", "SYRMA",
+    "PNBHOUSING", "CYIENT", "FSL", "CDSL", "MCX", "CAMS"
+]
 
-def calculate_rrg(asset_close: pd.Series, bench_close: pd.Series, window: int = 10):
-    df = pd.DataFrame({"asset": asset_close, "bench": bench_close}).dropna()
-    if len(df) < window * 2:
+# Top constituent stocks (Largecap + Midcap) for Sector-to-Stock Drill-Down
+SECTOR_CONSTITUENTS = {
+    "Nifty Bank": [
+        "HDFCBANK", "ICICIBANK", "SBIN", "KOTAKBANK", "AXISBANK", "INDUSINDBK",
+        "BANKBARODA", "PNB", "FEDERALBNK", "IDFCFIRSTB", "AUBANK", "BANDHANBNK", "CANBK"
+    ],
+    "Nifty IT": [
+        "TCS", "INFY", "HCLTECH", "WIPRO", "TECHM", "LTIM",
+        "PERSISTENT", "COFORGE", "MPHASIS", "LTTS", "KPITTECH", "OFSS", "TATAELXSI"
+    ],
+    "Nifty Auto": [
+        "M&M", "MARUTI", "TATAMOTORS", "BAJAJ-AUTO", "EICHERMOT", "HEROMOTOCO",
+        "TVSMOTOR", "ASHOKLEY", "BHARATFORG", "BALKRISIND", "MRF", "MOTHERSON", "EXIDEIND", "APOLLOTYRE"
+    ],
+    "Nifty Pharma": [
+        "SUNPHARMA", "CIPLA", "DRREDDY", "DIVISLAB", "LUPIN", "AUROPHARMA",
+        "TORNTPHARM", "ZYDUSLIFE", "ALKEM", "BIOCON", "GLENMARK", "LAURUSLABS", "GRANULES", "NATCOPHARM"
+    ],
+    "Nifty FMCG": [
+        "ITC", "HINDUNILVR", "NESTLEIND", "BRITANNIA", "TATACONSUM", "GODREJCP",
+        "DABUR", "MARICO", "COLPAL", "VBL", "UBL", "UNITDSPR", "EMAMILTD", "RADICO"
+    ],
+    "Nifty Metal": [
+        "TATASTEEL", "HINDALCO", "JSWSTEEL", "VEDL", "JINDALSTEL", "NMDC",
+        "SAIL", "NATIONALUM", "HINDCOPPER", "APLAPOLLO", "JSL", "RATNAMANI", "WELCORP"
+    ],
+    "Nifty Realty": [
+        "DLF", "MACROTECH", "GODREJPROP", "OBEROIRLTY", "PHOENIXLTD", "PRESTIGE",
+        "BRIGADE", "SOBHA", "SUNTECK", "MAHLIFE", "ANANTRAJ"
+    ],
+    "Nifty Energy": [
+        "RELIANCE", "NTPC", "ONGC", "POWERGRID", "BPCL", "TATAPOWER",
+        "IOC", "GAIL", "HINDPETRO", "ADANIGREEN", "ADANIPOWER", "NHPC", "TORNTPOWER", "PETRONET"
+    ],
+    "Nifty Infra": [
+        "LT", "BHARTIARTL", "ULTRACEMCO", "GRASIM", "ADANIPORTS", "SIEMENS",
+        "ABB", "CUMMINSIND", "INDIGO", "BHEL", "CGPOWER", "IRB", "KEC", "NCC"
+    ],
+    "Nifty PSU Bank": [
+        "SBIN", "BANKBARODA", "PNB", "CANBK", "UNIONBANK", "INDIANB",
+        "BANKINDIA", "MAHABANK", "IOB", "UCOBANK", "CENTRALBK", "PSB"
+    ],
+    "Nifty Fin Service": [
+        "HDFCBANK", "ICICIBANK", "BAJFINANCE", "BAJAJFINSV", "JIOFIN", "PFC",
+        "RECLTD", "SHRIRAMFIN", "CHOLAFIN", "MUTHOOTFIN", "SBILIFE", "HDFCLIFE", "ICICIGI", "LICHSGFIN"
+    ],
+}
+
+
+def compute_rrg(series: pd.Series, bench: pd.Series, window: int = 10, lookback: int = 60):
+    df = pd.concat([series.rename("s"), bench.rename("b")], axis=1).dropna()
+    if len(df) < window * 3:
         return []
 
-    rs = 100.0 * (df["asset"] / df["bench"])
-    rs_mean = rs.rolling(window=window).mean()
-    rs_std = rs.rolling(window=window).std(ddof=0).replace(0, np.nan)
+    rs = 100.0 * (df["s"] / df["b"])
+    rs_mean = rs.rolling(window).mean()
+    rs_std = rs.rolling(window).std(ddof=0).replace(0, np.nan)
     rs_ratio = 100.0 + ((rs - rs_mean) / rs_std)
+    rs_ratio = rs_ratio.rolling(3).mean()
 
-    roc = rs_ratio.pct_change() * 100.0
-    roc_mean = roc.rolling(window=window).mean()
-    roc_std = roc.rolling(window=window).std(ddof=0).replace(0, np.nan)
-    rs_momentum = 100.0 + ((roc - roc_mean) / roc_std)
+    roc = rs_ratio.pct_change(1) * 100.0
+    roc_mean = roc.rolling(window).mean()
+    roc_std = roc.rolling(window).std(ddof=0).replace(0, np.nan)
+    rs_mom = 100.0 + ((roc - roc_mean) / roc_std)
+    rs_mom = rs_mom.rolling(3).mean()
 
-    # Velocity / Rotation Speed (Euclidean distance from previous point)
-    dx = rs_ratio.diff()
-    dy = rs_momentum.diff()
-    speed = np.hypot(dx, dy).fillna(0.0)
+    out = pd.DataFrame({"x": rs_ratio, "y": rs_mom}).dropna().tail(lookback)
+    points = []
+    prev_x, prev_y = None, None
+    for dt, row in out.iterrows():
+        x, y = float(row["x"]), float(row["y"])
+        if math.isnan(x) or math.isnan(y):
+            continue
+        speed = math.hypot(x - prev_x, y - prev_y) if prev_x is not None else 0.0
+        points.append({
+            "date": dt.strftime("%Y-%m-%d"),
+            "x": round(x, 2),
+            "y": round(y, 2),
+            "speed": round(speed, 2),
+        })
+        prev_x, prev_y = x, y
+    return points
 
-    out = pd.DataFrame({
-        "date": df.index.strftime("%Y-%m-%d"),
-        "x": rs_ratio.round(2),
-        "y": rs_momentum.round(2),
-        "speed": speed.round(2),
-    }).dropna()
 
-    return out.to_dict(orient="records")
-
-def send_whatsapp_alert(message: str):
-    phone = os.getenv("WHATSAPP_PHONE")
-    api_key = os.getenv("WHATSAPP_API_KEY")
-    if not phone or not api_key:
-        print("WhatsApp secrets not set; skipping notification.")
-        return
-
-    encoded = urllib.parse.quote(message)
-    url = f"https://api.callmebot.com/whatsapp.php?phone={phone}&text={encoded}&apikey={api_key}"
-    try:
-        resp = requests.get(url, timeout=15)
-        print(f"WhatsApp alert status: {resp.status_code}")
-    except Exception as e:
-        print(f"WhatsApp alert failed: {e}")
-
-def build_dataset(interval: str, period: str):
-    stock_set = set(WATCHLIST)
-    for stocks in SECTOR_CONSTITUENTS.values():
-        stock_set.update(stocks)
-
-    yf_tickers = (
-        list(BENCHMARKS.values())
-        + [v["yf"] for v in SECTORS.values()]
-        + [f"{s}.NS" for s in stock_set]
+def download_closes(tickers, period, interval):
+    raw = yf.download(
+        tickers=tickers,
+        period=period,
+        interval=interval,
+        auto_adjust=True,
+        progress=False,
+        threads=True,
     )
+    if raw.empty:
+        return pd.DataFrame()
+    if isinstance(raw.columns, pd.MultiIndex):
+        closes = raw["Close"]
+    else:
+        closes = raw[["Close"]].rename(columns={"Close": tickers[0]})
+    return closes
 
-    raw = yf.download(list(set(yf_tickers)), period=period, interval=interval, auto_adjust=True, progress=False)
-    closes = raw["Close"] if isinstance(raw.columns, pd.MultiIndex) else raw
 
-    result = {}
-    for bench_key, bench_ticker in BENCHMARKS.items():
-        if bench_ticker not in closes.columns:
-            continue
+def build_bundle(closes: pd.DataFrame, bench_ticker: str):
+    if bench_ticker not in closes.columns:
+        return None
+    bench_s = closes[bench_ticker].dropna()
+    if bench_s.empty:
+        return None
 
-        bench_series = closes[bench_ticker].dropna()
-        if bench_series.empty:
-            continue
+    bench_pts = [
+        {"date": dt.strftime("%Y-%m-%d"), "close": round(float(val), 2)}
+        for dt, val in bench_s.tail(60).items()
+    ]
 
-        sectors_out = {}
-        for name, meta in SECTORS.items():
-            if meta["yf"] in closes.columns:
-                pts = calculate_rrg(closes[meta["yf"]], bench_series)
+    sectors_out = {}
+    for name, (yf_t, tv_sym) in SECTORS.items():
+        if yf_t in closes.columns:
+            pts = compute_rrg(closes[yf_t], bench_s)
+            if pts:
+                sectors_out[name] = {"tv": tv_sym, "points": pts}
+
+    watchlist_out = {}
+    for sym in WATCHLIST:
+        yf_t = f"{sym}.NS"
+        if yf_t in closes.columns:
+            pts = compute_rrg(closes[yf_t], bench_s)
+            if pts:
+                watchlist_out[sym] = {"tv": f"NSE:{sym}", "points": pts}
+
+    smallcaps_out = {}
+    for sym in SMALLCAPS:
+        yf_t = f"{sym}.NS"
+        if yf_t in closes.columns:
+            pts = compute_rrg(closes[yf_t], bench_s)
+            if pts:
+                smallcaps_out[sym] = {"tv": f"NSE:{sym}", "points": pts}
+
+    constituents_out = {}
+    for sec_name, syms in SECTOR_CONSTITUENTS.items():
+        sec_dict = {}
+        for sym in syms:
+            yf_t = f"{sym}.NS"
+            if yf_t in closes.columns:
+                pts = compute_rrg(closes[yf_t], bench_s)
                 if pts:
-                    sectors_out[name] = {"tv": meta["tv"], "points": pts}
+                    sec_dict[sym] = {"tv": f"NSE:{sym}", "points": pts}
+        if sec_dict:
+            constituents_out[sec_name] = sec_dict
 
-        watchlist_out = {}
-        for sym in WATCHLIST:
-            t = f"{sym}.NS"
-            if t in closes.columns:
-                pts = calculate_rrg(closes[t], bench_series)
-                if pts:
-                    watchlist_out[sym] = {"tv": f"NSE:{sym}", "points": pts}
-
-        constituents_out = {}
-        for sec_name, syms in SECTOR_CONSTITUENTS.items():
-            sec_stocks = {}
-            for sym in syms:
-                t = f"{sym}.NS"
-                if t in closes.columns:
-                    pts = calculate_rrg(closes[t], bench_series)
-                    if pts:
-                        sec_stocks[sym] = {"tv": f"NSE:{sym}", "points": pts}
-            if sec_stocks:
-                constituents_out[sec_name] = sec_stocks
-
-        result[bench_key] = {
-            "benchmark": [
-                {"date": d.strftime("%Y-%m-%d"), "close": round(float(v), 2)}
-                for d, v in bench_series.items()
-            ],
-            "sectors": sectors_out,
-            "watchlist": watchlist_out,
-            "constituents": constituents_out,
-        }
-    return result
-
-def check_crossovers_and_notify(daily_data):
-    nifty50 = daily_data.get("NIFTY50", {}).get("sectors", {})
-    alerts = []
-    for name, info in nifty50.items():
-        pts = info["points"]
-        if len(pts) < 2:
-            continue
-        prev_q = get_quadrant(pts[-2]["x"], pts[-2]["y"])
-        curr_q = get_quadrant(pts[-1]["x"], pts[-1]["y"])
-        if prev_q != curr_q and curr_q in ("Recovering", "Accelerating"):
-            alerts.append(f"• {name}: {prev_q} → {curr_q} (Speed: {pts[-1]['speed']})")
-
-    if alerts:
-        msg = "Nifty RRG Daily Crossover Alert:\n" + "\n".join(alerts)
-        send_whatsapp_alert(msg)
-
-def main():
-    weekly = build_dataset(interval="1wk", period="2y")
-    daily = build_dataset(interval="1d", period="1y")
-
-    payload = {
-        "updated_at": datetime.utcnow().strftime("%Y-%m-%d %H:%M UTC"),
-        "weekly": weekly,
-        "daily": daily,
+    return {
+        "benchmark": bench_pts,
+        "sectors": sectors_out,
+        "watchlist": watchlist_out,
+        "smallcaps": smallcaps_out,
+        "constituents": constituents_out,
     }
 
-    with open("data.json", "w", encoding="utf-8") as f:
-        json.dump(payload, f, separators=(",", ":"))
-    print("Successfully updated data.json")
 
-    check_crossovers_and_notify(daily)
+def main():
+    all_tickers = set(BENCHMARKS.values())
+    all_tickers.update(v[0] for v in SECTORS.values())
+    all_tickers.update(f"{s}.NS" for s in WATCHLIST)
+    all_tickers.update(f"{s}.NS" for s in SMALLCAPS)
+    for syms in SECTOR_CONSTITUENTS.values():
+        all_tickers.update(f"{s}.NS" for s in syms)
+
+    ticker_list = sorted(all_tickers)
+    print(f"Downloading {len(ticker_list)} tickers...")
+
+    weekly_closes = download_closes(ticker_list, period="2y", interval="1wk")
+    daily_closes = download_closes(ticker_list, period="1y", interval="1d")
+
+    output = {
+        "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+        "weekly": {},
+        "daily": {},
+    }
+
+    for b_key, b_ticker in BENCHMARKS.items():
+        w_bundle = build_bundle(weekly_closes, b_ticker)
+        if w_bundle:
+            output["weekly"][b_key] = w_bundle
+        d_bundle = build_bundle(daily_closes, b_ticker)
+        if d_bundle:
+            output["daily"][b_key] = d_bundle
+
+    with open("data.json", "w", encoding="utf-8") as f:
+        json.dump(output, f, separators=(",", ":"))
+    print("Saved data.json successfully.")
+
 
 if __name__ == "__main__":
     main()
